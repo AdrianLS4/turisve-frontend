@@ -12,6 +12,9 @@ import {
   Camera,
   Save,
   LogOut,
+  Building2,
+  KeyRound,
+  ArrowRight,
 } from "lucide-react"
 import { getMyProfile, updateMyProfile } from "@/services/api"
 
@@ -25,7 +28,6 @@ export function UserProfile({ onBack }: UserProfileProps) {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: "success" | "error"; text: string } | null>(null)
 
-  // Datos del Perfil (GET & PUT/PATCH /profiles/me)
   const [profile, setProfile] = useState<any>({
     full_name: "",
     email: "",
@@ -41,7 +43,6 @@ export function UserProfile({ onBack }: UserProfileProps) {
     getMyProfile()
       .then((data) => {
         if (isMounted && data) {
-          // Mapeamos tanto whatsapp_official como phone para asegurar que agarre el número registrado
           const userPhone = data.whatsapp_official || data.phone || ""
 
           setProfile({
@@ -69,7 +70,6 @@ export function UserProfile({ onBack }: UserProfileProps) {
     }
   }, [])
 
-  // Guardar datos personales (Con respaldo local para desarrollo de Frontend)
   const handleUpdateProfile = async (e: React.FormEvent) => {
     e.preventDefault()
     setIsSubmitting(true)
@@ -88,7 +88,6 @@ export function UserProfile({ onBack }: UserProfileProps) {
     } catch (err: any) {
       console.warn("Backend no disponible temporalmente. Aplicando guardado local para desarrollo:", err)
       
-      // Respaldo local para que el flujo visual no se detenga mientras el backend corrige el CORS
       if (typeof window !== 'undefined') {
         localStorage.setItem('mock_profile_name', profile.full_name)
         localStorage.setItem('mock_profile_phone', profile.whatsapp_official)
@@ -103,7 +102,6 @@ export function UserProfile({ onBack }: UserProfileProps) {
     }
   }
 
-  // Cerrar Sesión
   const handleLogout = () => {
     localStorage.removeItem("sb-access-token")
     localStorage.removeItem("user-email")
@@ -185,7 +183,7 @@ export function UserProfile({ onBack }: UserProfileProps) {
                 value={profile.full_name}
                 onChange={(e) => setProfile({ ...profile, full_name: e.target.value })}
                 className="w-full pl-9 pr-4 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-sm focus:outline-none focus:border-black transition-colors text-black"
-                placeholder="Ej: Mack Sánchez"
+                placeholder="Ej: Mack González"
               />
             </div>
           </div>
@@ -220,6 +218,51 @@ export function UserProfile({ onBack }: UserProfileProps) {
               />
             </div>
           </div>
+        </div>
+
+        {/* SECCIÓN B2B: MODO ANFITRIÓN / POSADERO (FORMA 2 O PANEL HOST) */}
+        <div className="p-5 rounded-2xl border border-neutral-200 bg-neutral-50 space-y-3">
+          {profile.is_owner ? (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-neutral-900 font-bold text-sm">
+                  <Building2 className="w-4 h-4 text-rose-600" />
+                  <span>Panel de Gestión de Posadas</span>
+                </div>
+                <p className="text-xs text-neutral-600">
+                  Administra tus alojamientos publicados, tarifas y estado de aprobación.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => router.push("/host/dashboard")}
+                className="px-4 py-2.5 bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 transition-colors shrink-0 cursor-pointer"
+              >
+                <span>Ir a mi Panel</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-neutral-900 font-bold text-sm">
+                  <KeyRound className="w-4 h-4 text-rose-600" />
+                  <span>¿Tienes una invitación de Anfitrión?</span>
+                </div>
+                <p className="text-xs text-neutral-600">
+                  TurisVE es un club exclusivo bajo invitación. Si recibiste un código de posadero, activa tu cuenta comercial aquí.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => router.push("/onboarding-empresa")}
+                className="px-4 py-2.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 transition-colors shrink-0 cursor-pointer"
+              >
+                <span>Canjear Invitación</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="pt-4 border-t border-neutral-200 flex flex-col sm:flex-row items-center justify-between gap-4">

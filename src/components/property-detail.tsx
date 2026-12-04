@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, useCallback } from "react"
 import {
   ArrowLeft,
   Share2,
@@ -26,15 +26,18 @@ import {
   Flame,
   Wind,
   PartyPopper,
+  AlertCircle,
+  Star,
 } from "lucide-react"
 import {
   getPropertyAvailability,
   createReservation,
-  toggleFavorite,
   getPropertyReviews,
+  createPropertyReview,
   trackLeadClick,
   quoteBooking,
 } from "@/services/api"
+import { useFavorites } from "@/context/favorites-context"
 
 interface PropertyDetailProps {
   property: any
@@ -57,13 +60,17 @@ export function PropertyDetail({ property, onBack }: PropertyDetailProps) {
   const [loadingQuote, setLoadingQuote] = useState(false)
   const [quoteError, setQuoteError] = useState<string | null>(null)
 
-  // Estado de Favoritos
-  const [isFavorite, setIsFavorite] = useState<boolean>(property?.is_favorite || false)
-  const [isTogglingFavorite, setIsTogglingFavorite] = useState(false)
+  // Estado Global de Favoritos sincronizado con toda la app
+  const { isFavorite: checkIsFavorite, toggleFavorite, limitAlert, dismissLimitAlert } = useFavorites()
 
   // Estado de Reseñas
   const [reviews, setReviews] = useState<any[]>([])
   const [loadingReviews, setLoadingReviews] = useState<boolean>(true)
+  const [rating, setRating] = useState<number>(5)
+  const [comment, setComment] = useState<string>("")
+  const [isSubmittingReview, setIsSubmittingReview] = useState<boolean>(false)
+  const [reviewError, setReviewError] = useState<string | null>(null)
+  const [reviewSuccess, setReviewSuccess] = useState<string | null>(null)
 
   // Estado para el clic de WhatsApp
   const [isTrackingClick, setIsTrackingClick] = useState(false)
@@ -78,11 +85,11 @@ export function PropertyDetail({ property, onBack }: PropertyDetailProps) {
   // ==========================================
   const title = property?.title || property?.name || "Alojamiento TurisVe"
   const category = property?.category || "posada"
-  
+
   // Ubicación basada en el objeto `location` del JSON
-  const fullAddress = 
-    property?.location?.full_address || 
-    property?.formatted_address || 
+  const fullAddress =
+    property?.location?.full_address ||
+    property?.formatted_address ||
     "Venezuela"
   const shortName = property?.location?.short_name || property?.state || ""
 
@@ -140,8 +147,19 @@ export function PropertyDetail({ property, onBack }: PropertyDetailProps) {
       ? rawImages.map((img: any) => (typeof img === "string" ? img : img?.image_url || img?.url || fallbackImage))
       : [property?.image_url || fallbackImage]
 
+  // Estado booleano real desde el contexto global
+  const isSavedFavorite = propertyId ? checkIsFavorite(propertyId) : false
+
+  const fetchReviewsList = useCallback(async () => {
+    if (!propertyId) return []
+    const data = await getPropertyReviews(propertyId)
+    const list = Array.isArray(data) ? data : data?.items || data?.results || []
+    setReviews(list)
+    return list
+  }, [propertyId])
+
   useEffect(() => {
-    if (!propertyId || typeof window === 'undefined') return
+    if (!propertyId || typeof window === "undefined") return
     const userEmail = localStorage.getItem("user-email") || "guest"
     const reservationKey = `turisve_reservation_${userEmail}_${propertyId}`
     const savedReservation = localStorage.getItem(reservationKey)
@@ -166,7 +184,10 @@ export function PropertyDetail({ property, onBack }: PropertyDetailProps) {
     setLoadingReviews(true)
     getPropertyReviews(propertyId)
       .then((data) => {
-        if (isMounted) setReviews(Array.isArray(data) ? data : [])
+        if (isMounted) {
+          const list = Array.isArray(data) ? data : data?.items || data?.results || []
+          setReviews(list)
+        }
       })
       .catch(() => {
         if (isMounted) setReviews([])
@@ -204,7 +225,7 @@ export function PropertyDetail({ property, onBack }: PropertyDetailProps) {
         const end = new Date(`${checkOut}T00:00:00`)
         const diffDays = Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24))
         const minNightsReq = policies?.min_nights || 1
-        
+
         if (diffDays >= minNightsReq) {
           const subtotal = diffDays * price
           const serviceFee = Number((subtotal * 0.10).toFixed(2))
@@ -214,7 +235,7 @@ export function PropertyDetail({ property, onBack }: PropertyDetailProps) {
             subtotal: subtotal,
             service_fee: serviceFee,
             total_amount: subtotal + serviceFee,
-            currency: currency
+            currency: currency,
           })
         } else {
           setQuoteError(`La estancia mínima requerida es de ${minNightsReq} noches.`)
@@ -232,19 +253,31 @@ export function PropertyDetail({ property, onBack }: PropertyDetailProps) {
   const nights = quoteData?.nights_count || 0
   const totalPrice = quoteData?.total_amount || nights * price
 
-  const handleToggleFavorite = async () => {
-    if (!propertyId || isTogglingFavorite) return
-    setIsTogglingFavorite(true)
-    const previousState = isFavorite
-    setIsFavorite(!previousState)
+  const averageRating =
+    reviews.length > 0
+      ? (
+          reviews.reduce((acc, rev) => acc + Number(rev?.rating || 0), 0) / reviews.length
+        ).toFixed(1)
+      : property?.metrics?.rating
+      ? Number(property.metrics.rating).toFixed(1)
+      : null
 
-    try {
-      await toggleFavorite(propertyId, previousState)
-    } catch (err) {
-      setIsFavorite(previousState)
-    } finally {
-      setIsTogglingFavorite(false)
-    }
+  const handleToggleFavorite = () => {
+    if (!propertyId) return
+    toggleFavorite({
+      ...property,
+      id: propertyId,
+      property_id: propertyId,
+      name: title,
+      title: title,
+      state: property?.state || property?.location?.state || shortName,
+      municipality: property?.municipality || property?.location?.municipality || "",
+      price_per_night: price,
+      price: price,
+      image_url: images[0] || fallbackImage,
+      image: images[0] || fallbackImage,
+      effective_score: property?.metrics?.rating ?? property?.effective_score,
+    })
   }
 
   const handleWhatsAppClick = async () => {
@@ -287,13 +320,66 @@ export function PropertyDetail({ property, onBack }: PropertyDetailProps) {
     }
   }
 
+  const handleReviewSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!propertyId || isSubmittingReview) return
+
+    const trimmedComment = comment.trim()
+    if (!trimmedComment) {
+      setReviewError("Por favor escribe un comentario antes de publicar tu reseña.")
+      return
+    }
+
+    setIsSubmittingReview(true)
+    setReviewError(null)
+    setReviewSuccess(null)
+
+    try {
+      await createPropertyReview(propertyId, {
+        rating: Number(rating),
+        comment: trimmedComment,
+      })
+      setComment("")
+      setRating(5)
+      setReviewSuccess("¡Reseña publicada! Se actualizó la calificación de la posada.")
+      await fetchReviewsList()
+    } catch (err: any) {
+      const apiDetail =
+        err?.response?.data?.detail ||
+        (Array.isArray(err?.response?.data?.detail)
+          ? err.response.data.detail.map((d: any) => d?.msg).join(", ")
+          : null) ||
+        "No se pudo publicar la reseña. Verifica tu sesión o reglas de la posada."
+      setReviewError(String(apiDetail))
+    } finally {
+      setIsSubmittingReview(false)
+    }
+  }
+
   return (
     <div className="max-w-6xl mx-auto px-4 py-6 space-y-8 bg-white min-h-screen">
+      {/* Alerta si alcanza el límite de 20 favoritos desde el detalle */}
+      {limitAlert && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-md p-3.5 rounded-xl bg-amber-950 text-amber-100 border border-amber-700 shadow-xl flex items-start justify-between gap-3 text-xs">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <span>{limitAlert}</span>
+          </div>
+          <button
+            type="button"
+            onClick={dismissLimitAlert}
+            className="font-bold text-amber-300 hover:underline shrink-0 cursor-pointer"
+          >
+            OK
+          </button>
+        </div>
+      )}
+
       {/* Navegación Superior */}
       <div className="flex items-center justify-between">
         <button
           onClick={onBack}
-          className="flex items-center gap-2 px-3 py-1.5 text-xs font-semibold text-neutral-700 bg-neutral-100 hover:bg-neutral-200 rounded-full transition-colors"
+          className="flex items-center gap-2 px-3 py-1.5 text-xs font-semibold text-neutral-700 bg-neutral-100 hover:bg-neutral-200 rounded-full transition-colors cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" />
           Volver
@@ -303,13 +389,14 @@ export function PropertyDetail({ property, onBack }: PropertyDetailProps) {
             <Share2 className="w-4 h-4" />
           </button>
           <button
+            type="button"
             onClick={handleToggleFavorite}
-            disabled={isTogglingFavorite}
-            className={`p-2 rounded-full transition-colors ${
-              isFavorite ? "text-rose-600 bg-rose-50" : "text-neutral-600 hover:bg-neutral-100"
+            aria-label={isSavedFavorite ? "Quitar de favoritos" : "Guardar en favoritos"}
+            className={`p-2 rounded-full transition-colors cursor-pointer ${
+              isSavedFavorite ? "text-rose-600 bg-rose-50" : "text-neutral-600 hover:bg-neutral-100"
             }`}
           >
-            <Heart className={`w-4 h-4 ${isFavorite ? "fill-rose-600" : ""}`} />
+            <Heart className={`w-4 h-4 ${isSavedFavorite ? "fill-rose-600" : ""}`} />
           </button>
         </div>
       </div>
@@ -523,6 +610,133 @@ export function PropertyDetail({ property, onBack }: PropertyDetailProps) {
                 GPS: {latitude}, {longitude}
               </span>
             </div>
+          </div>
+
+          {/* Módulo de Reseñas y Calificaciones (GET / POST /properties/{id}/reviews) */}
+          <div className="pt-6 border-t border-neutral-200 space-y-5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xl font-bold text-neutral-900 flex items-center gap-2">
+                <Star className="w-5 h-5 fill-amber-400 text-amber-400" />
+                Reseñas de huéspedes
+                <span className="text-sm font-semibold text-neutral-500">({reviews.length})</span>
+              </h2>
+              {averageRating && (
+                <span className="text-xs font-bold px-3 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                  ★ {averageRating} promedio
+                </span>
+              )}
+            </div>
+
+            {/* Formulario para publicar reseña real en BD */}
+            <form
+              onSubmit={handleReviewSubmit}
+              className="p-5 rounded-2xl border border-neutral-200 bg-neutral-50/70 space-y-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-neutral-700">
+                  Califica tu experiencia (1 a 5)
+                </span>
+                <div className="flex items-center gap-1">
+                  {[1, 2, 3, 4, 5].map((starValue) => (
+                    <button
+                      key={starValue}
+                      type="button"
+                      onClick={() => setRating(starValue)}
+                      aria-label={`Calificar con ${starValue} estrellas`}
+                      className="p-1 rounded-lg hover:bg-white transition-colors cursor-pointer"
+                    >
+                      <Star
+                        className={`w-5 h-5 ${
+                          starValue <= rating
+                            ? "fill-amber-400 text-amber-400"
+                            : "text-neutral-300"
+                        }`}
+                      />
+                    </button>
+                  ))}
+                  <span className="ml-2 text-xs font-bold text-neutral-800">{rating}.0</span>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="review-comment"
+                  className="block text-xs font-semibold text-neutral-700 mb-1.5"
+                >
+                  Tu comentario
+                </label>
+                <textarea
+                  id="review-comment"
+                  rows={3}
+                  value={comment}
+                  onChange={(e) => setComment(e.target.value)}
+                  placeholder="Comparte cómo estuvo la atención, las comodidades y la ubicación..."
+                  className="w-full rounded-xl border border-neutral-200 bg-white px-3.5 py-2.5 text-xs text-neutral-800 outline-none focus:border-neutral-900 transition-colors"
+                />
+              </div>
+
+              {reviewError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{reviewError}</span>
+                </div>
+              )}
+
+              {reviewSuccess && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs flex items-center gap-2 font-medium">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{reviewSuccess}</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={isSubmittingReview}
+                className="px-5 py-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 disabled:bg-neutral-300 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                {isSubmittingReview && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{isSubmittingReview ? "Publicando..." : "Publicar reseña"}</span>
+              </button>
+            </form>
+
+            {/* Listado de reseñas */}
+            {loadingReviews ? (
+              <div className="flex items-center gap-2 py-4 text-xs text-neutral-500">
+                <Loader2 className="w-4 h-4 animate-spin text-neutral-700" />
+                <span>Cargando reseñas...</span>
+              </div>
+            ) : reviews.length === 0 ? (
+              <p className="text-xs text-neutral-500 py-2">
+                Aún no hay reseñas registradas para este alojamiento.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {reviews.map((rev: any, idx: number) => (
+                  <div
+                    key={rev?.id || idx}
+                    className="p-4 rounded-2xl border border-neutral-200 bg-white space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-neutral-900">
+                        {rev?.user_name || rev?.author_name || "Huésped verificado"}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-700 bg-amber-50 px-2.5 py-0.5 rounded-full">
+                        <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                        {Number(rev?.rating || 0).toFixed(1)}
+                      </span>
+                    </div>
+                    <p className="text-xs text-neutral-600 leading-relaxed">
+                      {rev?.comment || ""}
+                    </p>
+                    {rev?.created_at && (
+                      <p className="text-[10px] text-neutral-400">
+                        {new Date(rev.created_at).toLocaleDateString("es-VE")}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 

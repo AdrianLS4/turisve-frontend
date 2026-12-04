@@ -12,7 +12,19 @@ interface PropertyGridProps {
   onSelectProperty?: (id: string) => void
 }
 
-// Utilidad para normalizar textos (quita tildes, espacios y pasa a minúsculas)
+const DEFAULT_FILTERS: FilterOptions = {
+  state: "",
+  minPrice: 0,
+  maxPrice: 500,
+  guests: 1,
+  minBedrooms: 1,
+  amenities: [],
+  policies: [],
+}
+
+// Caché persistente en memoria (inmune a Fast Refresh / HMR)
+const scoreCache = new Map<string, number>()
+
 const normalizeText = (val: string = "") =>
   val
     .toString()
@@ -29,17 +41,19 @@ export function PropertyGrid({ onSelectProperty }: PropertyGridProps) {
   const [selectedCategory, setSelectedCategory] = useState<string>("")
   const [searchTerm, setSearchTerm] = useState<string>("")
 
-  // Estado del Modal de Filtros Avanzados
   const [isFilterModalOpen, setIsFilterModalOpen] = useState<boolean>(false)
-  const [advancedFilters, setAdvancedFilters] = useState<FilterOptions>({
-    state: "",
-    minPrice: 0,
-    maxPrice: 500,
-    guests: 1,
-    amenities: [],
-  })
+  const [advancedFilters, setAdvancedFilters] = useState<FilterOptions>(DEFAULT_FILTERS)
 
-  // 1. Consulta a los endpoints oficiales de la documentación
+  const hasActiveAdvancedFilters = Boolean(
+    advancedFilters.state ||
+      advancedFilters.minPrice > 0 ||
+      advancedFilters.maxPrice < 500 ||
+      advancedFilters.guests > 1 ||
+      advancedFilters.minBedrooms > 1 ||
+      advancedFilters.amenities.length > 0 ||
+      advancedFilters.policies.length > 0
+  )
+
   const fetchBaseData = useCallback(async () => {
     setLoading(true)
     setError(null)
@@ -47,28 +61,78 @@ export function PropertyGrid({ onSelectProperty }: PropertyGridProps) {
       const queryText = searchTerm.trim()
       let fetchedItems: any[] = []
 
-      if (queryText !== "") {
-        // Documentación: GET /properties/?q=...
-        const data = await getProperties({ q: queryText })
+      if (queryText !== "" || hasActiveAdvancedFilters) {
+        const scorePromise =
+          scoreCache.size === 0
+            ? getDiscoveryFeed({ limit: 50 }).catch(() => null)
+            : Promise.resolve(null)
+
+        const params: Record<string, any> = { limit: 100 }
+        if (queryText !== "") params.q = queryText
+        if (selectedCategory) params.category = selectedCategory
+        if (advancedFilters.state) params.state = advancedFilters.state
+        if (advancedFilters.minPrice > 0) params.min_price = advancedFilters.minPrice
+        if (advancedFilters.maxPrice < 500) params.max_price = advancedFilters.maxPrice
+        if (advancedFilters.guests > 1) params.min_guests = advancedFilters.guests
+        if (advancedFilters.minBedrooms > 1) params.min_bedrooms = advancedFilters.minBedrooms
+        if (advancedFilters.amenities.length > 0) params.amenities = advancedFilters.amenities
+        if (advancedFilters.policies.length > 0) params.policies = advancedFilters.policies
+
+        const [data, feedData] = await Promise.all([getProperties(params), scorePromise])
+
+        if (feedData) {
+          const feedItems = feedData.items || feedData.results || (Array.isArray(feedData) ? feedData : [])
+          feedItems.forEach((fp: any) => {
+            const fid = fp.property_id || fp.id
+            const fscore = fp.effective_score ?? fp.rating ?? fp.total_base_score
+            if (fid && fscore !== undefined && fscore !== null) {
+              scoreCache.set(String(fid), Number(fscore))
+              const nameKey = `${normalizeText(fp.name || fp.title || "")}_${normalizeText(fp.state || "")}`
+              if (nameKey !== "_") scoreCache.set(nameKey, Number(fscore))
+            }
+          })
+        }
+
         fetchedItems = Array.isArray(data) ? data : data.items || data.results || []
       } else {
-        // Documentación: GET /discovery/feed
         const data = await getDiscoveryFeed({ limit: 50 })
         fetchedItems = data.items || data.results || (Array.isArray(data) ? data : [])
       }
 
-      // Deduplicación estricta por ID único del backend y normalización estructural
+      // Deduplicación estricta por ID y por huella de nombre + estado/municipio
       const uniqueMap = new Map<string, any>()
+      const seenSignatures = new Set<string>()
+
       fetchedItems.forEach((p) => {
         const id = p.property_id || p.id
         if (!id || uniqueMap.has(id)) return
+
+        const cleanName = normalizeText(p.name || p.title || "")
+        const cleanLoc = normalizeText(`${p.municipality || ""}_${p.state || ""}`)
+        const signature = `${cleanName}::${cleanLoc}`
+
+        if (cleanName && seenSignatures.has(signature)) return
+        if (cleanName) seenSignatures.add(signature)
 
         const img =
           p.image_url ||
           p.image ||
           (Array.isArray(p.images) && p.images[0]?.image_url) ||
           ""
-        const price = p.price_per_night ?? p.price ?? 0
+        const price = p.price_per_night ?? p.pricing?.price_per_night ?? p.price ?? 0
+
+        const rawScore = p.effective_score ?? p.rating ?? p.metrics?.rating ?? p.total_base_score
+        const cachedScore =
+          scoreCache.get(String(id)) ??
+          scoreCache.get(`${cleanName}_${normalizeText(p.state || "")}`)
+
+        const resolvedScore = rawScore !== undefined && rawScore !== null ? Number(rawScore) : cachedScore
+
+        if (resolvedScore !== undefined && resolvedScore !== null) {
+          scoreCache.set(String(id), resolvedScore)
+          const nameKey = `${cleanName}_${normalizeText(p.state || "")}`
+          if (nameKey !== "_") scoreCache.set(nameKey, resolvedScore)
+        }
 
         uniqueMap.set(id, {
           ...p,
@@ -78,6 +142,7 @@ export function PropertyGrid({ onSelectProperty }: PropertyGridProps) {
           image: img,
           price_per_night: price,
           price: price,
+          effective_score: resolvedScore,
         })
       })
 
@@ -88,7 +153,7 @@ export function PropertyGrid({ onSelectProperty }: PropertyGridProps) {
     } finally {
       setLoading(false)
     }
-  }, [searchTerm])
+  }, [searchTerm, selectedCategory, advancedFilters, hasActiveAdvancedFilters])
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -98,25 +163,22 @@ export function PropertyGrid({ onSelectProperty }: PropertyGridProps) {
     return () => clearTimeout(timer)
   }, [fetchBaseData, searchTerm])
 
-  // 2. Filtrado optimizado e instantáneo en memoria
   const filteredItems = useMemo(() => {
     const cleanQuery = normalizeText(searchTerm)
     const cleanSelectedCat = normalizeText(selectedCategory)
     const cleanSelectedState = normalizeText(advancedFilters.state)
 
     return rawProperties.filter((p) => {
-      // Filtro por botones de categoría de la barra
       if (cleanSelectedCat !== "") {
         const itemCategory = normalizeText(p.category || "")
         if (itemCategory !== cleanSelectedCat) return false
       }
 
-      // BÚSQUEDA INTELIGENTE POR TEXTO (Evaluando los 5 campos clave del JSON)
       if (cleanQuery !== "") {
-        const name = normalizeText(p.name || "")
+        const name = normalizeText(p.name || p.title || "")
         const category = normalizeText(p.category || "")
-        const state = normalizeText(p.state || "")
-        const municipality = normalizeText(p.municipality || "")
+        const state = normalizeText(p.state || p.location?.state || "")
+        const municipality = normalizeText(p.municipality || p.location?.municipality || "")
         const environment = normalizeText(p.environment_type || "")
 
         const matchesSearch =
@@ -129,54 +191,54 @@ export function PropertyGrid({ onSelectProperty }: PropertyGridProps) {
         if (!matchesSearch) return false
       }
 
-      // Filtro avanzado por Estado
       if (cleanSelectedState !== "") {
-        const itemState = normalizeText(p.state || "")
-        if (itemState !== cleanSelectedState) return false
+        const itemState = normalizeText(p.state || p.location?.state || "")
+        if (!itemState.includes(cleanSelectedState) && !cleanSelectedState.includes(itemState)) {
+          return false
+        }
       }
 
-      // Filtro avanzado por Rango de Precios
-      const priceVal = Number(p.price_per_night ?? p.price ?? 0)
+      const priceVal = Number(p.price_per_night ?? p.pricing?.price_per_night ?? p.price ?? 0)
       if (priceVal < advancedFilters.minPrice || priceVal > advancedFilters.maxPrice) {
         return false
       }
 
-      // Filtro avanzado por Huéspedes
-      const maxGuests = p.max_guests ?? p.guests
+      const maxGuests = p.max_guests ?? p.capacities?.max_guests ?? p.metrics?.max_guests ?? p.guests
       if (typeof maxGuests === "number" && maxGuests < advancedFilters.guests) {
         return false
       }
 
-      // Filtro avanzado por Amenidades
-      if (advancedFilters.amenities.length > 0) {
-        const propertyAmenities = p.amenities || {}
-        const hasAll = advancedFilters.amenities.every((key) =>
-          Boolean(propertyAmenities[key])
+      const bedrooms = p.bedrooms_count ?? p.capacities?.bedrooms_count ?? p.metrics?.bedrooms_count
+      if (typeof bedrooms === "number" && bedrooms < advancedFilters.minBedrooms) {
+        return false
+      }
+
+      if (advancedFilters.amenities.length > 0 && p.amenities) {
+        const hasAllAmenities = advancedFilters.amenities.every((key) =>
+          Boolean(p.amenities[key])
         )
-        if (!hasAll) return false
+        if (!hasAllAmenities) return false
+      }
+
+      if (advancedFilters.policies.length > 0 && p.policies) {
+        const hasAllPolicies = advancedFilters.policies.every((key) =>
+          Boolean(p.policies[key])
+        )
+        if (!hasAllPolicies) return false
       }
 
       return true
     })
   }, [rawProperties, selectedCategory, searchTerm, advancedFilters])
 
-  const hasActiveAdvancedFilters = Boolean(
-    advancedFilters.state ||
-      advancedFilters.maxPrice < 500 ||
-      advancedFilters.guests > 1 ||
-      advancedFilters.amenities.length > 0
-  )
-
   return (
     <div className="min-h-screen bg-neutral-50 pb-12">
-      {/* 1. Cabecera Rosa */}
       <SearchHeader
         searchTerm={searchTerm}
         onSearchChange={setSearchTerm}
         onClearSearch={() => setSearchTerm("")}
       />
 
-      {/* 2. Barra de Categorías + Filtros Avanzados */}
       <FilterBar
         selectedCategory={selectedCategory}
         onSelectCategory={setSelectedCategory}
@@ -184,7 +246,6 @@ export function PropertyGrid({ onSelectProperty }: PropertyGridProps) {
         hasActiveAdvancedFilters={hasActiveAdvancedFilters}
       />
 
-      {/* 3. Listado de Alojamientos */}
       {loading ? (
         <div className="flex flex-col items-center justify-center py-24 space-y-3">
           <Loader2 className="w-8 h-8 animate-spin text-rose-500" />
@@ -201,6 +262,19 @@ export function PropertyGrid({ onSelectProperty }: PropertyGridProps) {
           <p className="text-sm text-neutral-500">
             Intenta buscando con otro nombre, cambiando de categoría o ajustando los filtros.
           </p>
+          {(hasActiveAdvancedFilters || selectedCategory || searchTerm) && (
+            <button
+              type="button"
+              onClick={() => {
+                setAdvancedFilters(DEFAULT_FILTERS)
+                setSelectedCategory("")
+                setSearchTerm("")
+              }}
+              className="mt-2 px-4 py-2 rounded-xl bg-neutral-900 text-white text-xs font-semibold hover:bg-neutral-800 transition-colors cursor-pointer"
+            >
+              Limpiar todos los filtros
+            </button>
+          )}
         </div>
       ) : (
         <div className="mx-auto grid max-w-7xl grid-cols-1 gap-6 p-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
@@ -219,22 +293,13 @@ export function PropertyGrid({ onSelectProperty }: PropertyGridProps) {
         </div>
       )}
 
-      {/* Modal Emergente de Filtros */}
       <AdvancedFiltersModal
         isOpen={isFilterModalOpen}
         onClose={() => setIsFilterModalOpen(false)}
         filters={advancedFilters}
         onApplyFilters={setAdvancedFilters}
-        onResetFilters={() =>
-          setAdvancedFilters({
-            state: "",
-            minPrice: 0,
-            maxPrice: 500,
-            guests: 1,
-            amenities: [],
-          })
-        }
+        onResetFilters={() => setAdvancedFilters(DEFAULT_FILTERS)}
       />
     </div>
   )
-}   
+}

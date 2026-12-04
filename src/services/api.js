@@ -123,6 +123,17 @@ export const toggleFavorite = async (propertyId, isCurrentlyFavorite) => {
   }
 }
 
+// 5.1 Obtener lista real de favoritos del turista autenticado (GET /properties/favorites/me)
+export const getMyFavorites = async () => {
+  try {
+    const response = await api.get('/properties/favorites/me')
+    return Array.isArray(response.data) ? response.data : []
+  } catch (error) {
+    console.warn('No se pudieron obtener los favoritos desde /properties/favorites/me:', error?.response?.data || error.message)
+    return null
+  }
+}
+
 // ==========================================
 // RESEÑAS (REVIEWS)
 // ==========================================

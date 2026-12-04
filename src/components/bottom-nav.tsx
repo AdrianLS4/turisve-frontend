@@ -1,8 +1,8 @@
 "use client"
 
-import { Search, Car, MessageSquare, User } from "lucide-react"
+import { Home, Heart, Compass, CalendarCheck, User } from "lucide-react"
 
-export type NavTab = "explore" | "trips" | "messages" | "profile"
+export type NavTab = "explore" | "favorites" | "trips" | "bookings" | "profile"
 
 interface BottomNavProps {
   activeTab: NavTab
@@ -10,9 +10,10 @@ interface BottomNavProps {
 }
 
 const items: { id: NavTab; label: string; icon: any }[] = [
-  { id: "explore", label: "Explorar", icon: Search },
-  { id: "trips", label: "Viajes", icon: Car },
-  { id: "messages", label: "Mensajería", icon: MessageSquare },
+  { id: "explore", label: "Home", icon: Home },
+  { id: "favorites", label: "Favoritos", icon: Heart },
+  { id: "trips", label: "Viajes", icon: Compass },
+  { id: "bookings", label: "Reservas", icon: CalendarCheck },
   { id: "profile", label: "Perfil", icon: User },
 ]
 
@@ -20,7 +21,7 @@ export function BottomNav({ activeTab, onTabChange }: BottomNavProps) {
   return (
     <nav
       aria-label="Navegación principal"
-      className="fixed bottom-0 left-0 z-50 flex w-full items-center justify-around border-t border-neutral-100 bg-white px-4 py-2.5 shadow-lg"
+      className="fixed bottom-0 left-0 z-50 flex w-full items-center justify-around border-t border-neutral-100 bg-white px-2 py-2.5 shadow-lg"
     >
       {items.map((item) => {
         const Icon = item.icon
@@ -32,7 +33,7 @@ export function BottomNav({ activeTab, onTabChange }: BottomNavProps) {
             type="button"
             onClick={() => onTabChange(item.id)}
             aria-current={isActive ? "page" : undefined}
-            className={`flex flex-col items-center gap-1 text-xs font-medium transition-all cursor-pointer ${
+            className={`flex flex-1 flex-col items-center gap-1 text-[11px] font-medium transition-all cursor-pointer ${
               isActive ? "text-rose-500 font-semibold" : "text-neutral-400 hover:text-neutral-700"
             }`}
           >
