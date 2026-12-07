@@ -44,6 +44,39 @@ interface PropertyDetailProps {
   onBack: () => void
 }
 
+interface ReviewItem {
+  id?: string | number
+  user_name?: string
+  author_name?: string
+  rating?: number | string
+  comment?: string
+  created_at?: string
+}
+
+type ReviewsApiResponse =
+  | ReviewItem[]
+  | {
+      items?: ReviewItem[]
+      results?: ReviewItem[]
+    }
+  | null
+  | undefined
+
+function extractReviewsList(data: ReviewsApiResponse): ReviewItem[] {
+  if (Array.isArray(data)) {
+    return data
+  }
+  if (data && typeof data === "object") {
+    if (Array.isArray(data.items)) {
+      return data.items
+    }
+    if (Array.isArray(data.results)) {
+      return data.results
+    }
+  }
+  return []
+}
+
 export function PropertyDetail({ property, onBack }: PropertyDetailProps) {
   const [selectedImageIndex, setSelectedImageIndex] = useState(0)
 
@@ -64,7 +97,7 @@ export function PropertyDetail({ property, onBack }: PropertyDetailProps) {
   const { isFavorite: checkIsFavorite, toggleFavorite, limitAlert, dismissLimitAlert } = useFavorites()
 
   // Estado de Reseñas
-  const [reviews, setReviews] = useState<any[]>([])
+  const [reviews, setReviews] = useState<ReviewItem[]>([])
   const [loadingReviews, setLoadingReviews] = useState<boolean>(true)
   const [rating, setRating] = useState<number>(5)
   const [comment, setComment] = useState<string>("")
@@ -150,10 +183,10 @@ export function PropertyDetail({ property, onBack }: PropertyDetailProps) {
   // Estado booleano real desde el contexto global
   const isSavedFavorite = propertyId ? checkIsFavorite(propertyId) : false
 
-  const fetchReviewsList = useCallback(async () => {
+  const fetchReviewsList = useCallback(async (): Promise<ReviewItem[]> => {
     if (!propertyId) return []
-    const data = await getPropertyReviews(propertyId)
-    const list = Array.isArray(data) ? data : data?.items || data?.results || []
+    const data: ReviewsApiResponse = await getPropertyReviews(propertyId)
+    const list = extractReviewsList(data)
     setReviews(list)
     return list
   }, [propertyId])
@@ -183,10 +216,9 @@ export function PropertyDetail({ property, onBack }: PropertyDetailProps) {
 
     setLoadingReviews(true)
     getPropertyReviews(propertyId)
-      .then((data) => {
+      .then((data: ReviewsApiResponse) => {
         if (isMounted) {
-          const list = Array.isArray(data) ? data : data?.items || data?.results || []
-          setReviews(list)
+          setReviews(extractReviewsList(data))
         }
       })
       .catch(() => {
@@ -711,7 +743,7 @@ export function PropertyDetail({ property, onBack }: PropertyDetailProps) {
               </p>
             ) : (
               <div className="space-y-3">
-                {reviews.map((rev: any, idx: number) => (
+                {reviews.map((rev, idx) => (
                   <div
                     key={rev?.id || idx}
                     className="p-4 rounded-2xl border border-neutral-200 bg-white space-y-2"
