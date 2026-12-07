@@ -1,9 +1,21 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
-import { getMyProfile, getMyProperties, createProperty } from '@/services/api'
+import {
+  uploadImagesToPropertiesBucket,
+  ALLOWED_PROPERTY_IMAGE_TYPES,
+  extractPropertyImageUrls,
+} from '@/lib/storage'
+import PropertyCard from '@/components/host/PropertyCard'
+import {
+  getMyProfile,
+  getMyProperties,
+  createProperty,
+  updateProperty,
+  deleteProperty,
+} from '@/services/api'
 import {
   ArrowLeft,
   Building2,
@@ -19,7 +31,6 @@ import {
   CheckCircle2,
   AlertCircle,
   Loader2,
-  Clock,
   Eye,
   Wifi,
   Wind,
@@ -31,6 +42,7 @@ import {
   Waves,
   Sparkles,
   Upload,
+  X,
 } from 'lucide-react'
 
 const VENEZUELA_STATES = [
@@ -69,10 +81,9 @@ const CATEGORIES = [
   { value: 'glamping', label: 'Glamping' },
 ]
 
-const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
-
 export default function HostDashboardPage() {
   const router = useRouter()
+  const selectedFilesRef = useRef<{ file: File; previewUrl: string }[]>([])
 
   const [loadingPanel, setLoadingPanel] = useState(true)
   const [isOwner, setIsOwner] = useState<boolean>(false)
@@ -83,7 +94,12 @@ export default function HostDashboardPage() {
   // Vista activa dentro del panel
   const [activeSection, setActiveSection] = useState<'create' | 'list'>('create')
 
-  // Campos principales alineados a POST /properties/
+  // ID de propiedad en edición (null = modo crear nueva)
+  const [editingPropertyId, setEditingPropertyId] = useState<string | number | null>(null)
+  const [editingStatus, setEditingStatus] = useState<string>('pending')
+  const [busyPropertyId, setBusyPropertyId] = useState<string | number | null>(null)
+
+  // Campos principales alineados a POST /properties/ y PATCH /properties/{id}
   const [name, setName] = useState('')
   const [category, setCategory] = useState('posada')
   const [description, setDescription] = useState('')
@@ -128,7 +144,7 @@ export default function HostDashboardPage() {
     pet_friendly: false,
   })
 
-  // Archivos locales (1 a 10) + URLs manuales opcionales para image_urls
+  // Archivos locales (1 a 10) + URLs manuales/existentes para image_urls
   const [selectedFiles, setSelectedFiles] = useState<{ file: File; previewUrl: string }[]>([])
   const [imageUrlInput, setImageUrlInput] = useState('')
   const [manualImageUrls, setManualImageUrls] = useState<string[]>([])
@@ -139,6 +155,18 @@ export default function HostDashboardPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [successMsg, setSuccessMsg] = useState<string | null>(null)
   const [previewPayload, setPreviewPayload] = useState<any | null>(null)
+
+  useEffect(() => {
+    selectedFilesRef.current = selectedFiles
+  }, [selectedFiles])
+
+  useEffect(() => {
+    return () => {
+      selectedFilesRef.current.forEach((item) => {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
+      })
+    }
+  }, [])
 
   useEffect(() => {
     let isMounted = true
@@ -166,7 +194,9 @@ export default function HostDashboardPage() {
           profile?.role === 'owner' || profile?.role === 'admin' || profile?.is_owner
         )
         setIsOwner(ownerFlag)
-        setProfileEmail(profile?.email || session?.user?.email || localStorage.getItem('user-email') || '')
+        setProfileEmail(
+          profile?.email || session?.user?.email || localStorage.getItem('user-email') || ''
+        )
         if (profile?.id && !sessionUserId) {
           setCurrentUserId(String(profile.id))
         }
@@ -199,6 +229,180 @@ export default function HostDashboardPage() {
     }
   }, [])
 
+  const resetFormToCreateMode = () => {
+    selectedFiles.forEach((item) => {
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
+    })
+    setEditingPropertyId(null)
+    setEditingStatus('pending')
+    setName('')
+    setCategory('posada')
+    setDescription('')
+    setStateName('Miranda')
+    setMunicipality('')
+    setFormattedAddress('')
+    setLatitude('10.4806')
+    setLongitude('-66.9036')
+    setPricePerNight('65')
+    setCurrency('USD')
+    setCapacities({
+      max_guests: 4,
+      bedrooms_count: 2,
+      beds_count: 2,
+      baths_count: 1,
+    })
+    setAmenities({
+      wifi: true,
+      air_conditioning: true,
+      kitchen: true,
+      parking: true,
+      hot_water: true,
+      power_generator: false,
+      water_tank: true,
+      swimming_pool: false,
+    })
+    setPolicies({
+      min_nights: 2,
+      no_parties: true,
+      no_smoking: true,
+      pet_friendly: false,
+    })
+    setSelectedFiles([])
+    setManualImageUrls([])
+    setImageUrlInput('')
+  }
+
+  const handleStartEditProperty = (prop: any) => {
+    setErrorMsg(null)
+    setSuccessMsg(null)
+    selectedFiles.forEach((item) => {
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
+    })
+    setSelectedFiles([])
+
+    const propId = prop?.id ?? prop?.property_id ?? null
+    setEditingPropertyId(propId)
+    setEditingStatus(prop?.status || 'pending')
+    setName(prop?.name || prop?.title || '')
+    setCategory(prop?.category || 'posada')
+    setDescription(prop?.description || '')
+    setWhatsappNumber(prop?.whatsapp_number || whatsappNumber || '')
+    setStateName(prop?.state || 'Miranda')
+    setMunicipality(prop?.municipality || '')
+    setFormattedAddress(prop?.formatted_address || prop?.location?.full_address || '')
+    setLatitude(String(prop?.latitude ?? 10.4806))
+    setLongitude(String(prop?.longitude ?? -66.9036))
+    setPricePerNight(String(prop?.pricing?.price_per_night ?? prop?.price_per_night ?? 65))
+    setCurrency(prop?.pricing?.currency || 'USD')
+    setCapacities({
+      max_guests: Number(prop?.capacities?.max_guests ?? 4),
+      bedrooms_count: Number(prop?.capacities?.bedrooms_count ?? 2),
+      beds_count: Number(prop?.capacities?.beds_count ?? 2),
+      baths_count: Number(prop?.capacities?.baths_count ?? 1),
+    })
+    setAmenities({
+      wifi: Boolean(prop?.amenities?.wifi ?? true),
+      air_conditioning: Boolean(prop?.amenities?.air_conditioning ?? true),
+      kitchen: Boolean(prop?.amenities?.kitchen ?? true),
+      parking: Boolean(prop?.amenities?.parking ?? true),
+      hot_water: Boolean(prop?.amenities?.hot_water ?? true),
+      power_generator: Boolean(prop?.amenities?.power_generator ?? false),
+      water_tank: Boolean(prop?.amenities?.water_tank ?? true),
+      swimming_pool: Boolean(prop?.amenities?.swimming_pool ?? false),
+    })
+    setPolicies({
+      min_nights: Number(prop?.policies?.min_nights ?? 2),
+      no_parties: Boolean(prop?.policies?.no_parties ?? true),
+      no_smoking: Boolean(prop?.policies?.no_smoking ?? true),
+      pet_friendly: Boolean(prop?.policies?.pet_friendly ?? false),
+    })
+    setManualImageUrls(extractPropertyImageUrls(prop))
+    setActiveSection('create')
+  }
+
+  const handleTogglePauseProperty = async (prop: any) => {
+    const propId = prop?.id ?? prop?.property_id
+    if (!propId) return
+
+    const currentStatus = prop?.status || 'pending'
+    const nextStatus = currentStatus === 'paused' ? 'pending' : 'paused'
+
+    setErrorMsg(null)
+    setSuccessMsg(null)
+    setBusyPropertyId(propId)
+
+    try {
+      const updated = await updateProperty(propId, { status: nextStatus })
+      setMyProperties((prev) =>
+        prev.map((item) =>
+          (item?.id ?? item?.property_id) === propId
+            ? { ...item, ...(updated || {}), status: updated?.status || nextStatus }
+            : item
+        )
+      )
+      setSuccessMsg(
+        nextStatus === 'paused'
+          ? `Alojamiento "${prop?.name || 'Propiedad'}" marcado como pausado.`
+          : `Alojamiento "${prop?.name || 'Propiedad'}" reactivado para revisión.`
+      )
+    } catch (err: any) {
+      const statusCode = err?.response?.status
+      if (statusCode === 404 || statusCode === 405) {
+        setErrorMsg(
+          'El backend aún no expone PATCH /properties/{id} en Render. Pídele a tu programador que habilite la ruta de actualización.'
+        )
+      } else {
+        setErrorMsg(
+          err?.response?.data?.detail ||
+            err?.message ||
+            'No se pudo cambiar el estado de la propiedad.'
+        )
+      }
+    } finally {
+      setBusyPropertyId(null)
+    }
+  }
+
+  const handleDeleteProperty = async (prop: any) => {
+    const propId = prop?.id ?? prop?.property_id
+    if (!propId) return
+
+    const confirmed =
+      typeof window !== 'undefined'
+        ? window.confirm(
+            `¿Seguro que deseas eliminar "${prop?.name || 'este alojamiento'}"? Esta acción no se puede deshacer.`
+          )
+        : true
+
+    if (!confirmed) return
+
+    setErrorMsg(null)
+    setSuccessMsg(null)
+    setBusyPropertyId(propId)
+
+    try {
+      await deleteProperty(propId)
+      setMyProperties((prev) => prev.filter((item) => (item?.id ?? item?.property_id) !== propId))
+      if (editingPropertyId === propId) {
+        resetFormToCreateMode()
+      }
+      setSuccessMsg(`Alojamiento "${prop?.name || 'Propiedad'}" eliminado correctamente.`)
+    } catch (err: any) {
+      const statusCode = err?.response?.status
+      if (statusCode === 404 || statusCode === 405) {
+        setErrorMsg(
+          'El backend aún no expone DELETE /properties/{id} en Render. Pídele a tu programador que habilite la ruta de eliminación.'
+        )
+      } else {
+        setErrorMsg(
+          err?.response?.data?.detail || err?.message || 'No se pudo eliminar la propiedad.'
+        )
+      }
+    } finally {
+      setBusyPropertyId(null)
+    }
+  }
+
   const toggleAmenity = (key: keyof typeof amenities) => {
     setAmenities((prev) => ({ ...prev, [key]: !prev[key] }))
   }
@@ -210,7 +414,7 @@ export default function HostDashboardPage() {
     setErrorMsg(null)
 
     const validFiles = incoming.filter((file) => {
-      if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+      if (!ALLOWED_PROPERTY_IMAGE_TYPES.includes(file.type)) {
         setErrorMsg('Solo se admiten imágenes en formato JPG, PNG o WEBP.')
         return false
       }
@@ -264,41 +468,6 @@ export default function HostDashboardPage() {
     setManualImageUrls((prev) => prev.filter((_, idx) => idx !== index))
   }
 
-  const uploadImagesToPropertiesBucket = async (userId: string): Promise<string[]> => {
-    if (selectedFiles.length === 0) return []
-
-    const folderId = userId || 'anon_owner'
-    const publicUrls: string[] = []
-
-    for (const item of selectedFiles) {
-      const rawExt = item.file.name.split('.').pop()?.toLowerCase() || 'webp'
-      const safeExt = ['webp', 'jpg', 'jpeg', 'png'].includes(rawExt) ? rawExt : 'webp'
-      const randomUuid =
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? crypto.randomUUID()
-          : `${Math.random().toString(36).substring(2, 10)}_${Math.random().toString(36).substring(2, 8)}`
-      const filePath = `${folderId}/${Date.now()}_${randomUuid}.${safeExt}`
-
-      const { error: uploadError } = await supabase.storage
-        .from('properties')
-        .upload(filePath, item.file, {
-          cacheControl: '3600',
-          upsert: false,
-        })
-
-      if (uploadError) {
-        throw new Error(`Fallo al subir la imagen "${item.file.name}" al bucket properties: ${uploadError.message}`)
-      }
-
-      const { data: urlData } = supabase.storage.from('properties').getPublicUrl(filePath)
-      if (urlData?.publicUrl) {
-        publicUrls.push(urlData.publicUrl)
-      }
-    }
-
-    return publicUrls
-  }
-
   const fillDemoData = () => {
     setErrorMsg(null)
     setSuccessMsg(null)
@@ -337,9 +506,7 @@ export default function HostDashboardPage() {
       no_smoking: true,
       pet_friendly: true,
     })
-    setManualImageUrls([
-      'https://drnncsirxnfhbqvuhvdu.supabase.co/storage/v1/object/public/properties/posada1.webp',
-    ])
+    setManualImageUrls([])
   }
 
   const buildPropertyPayload = (resolvedImageUrls: string[]) => {
@@ -405,7 +572,6 @@ export default function HostDashboardPage() {
       return
     }
 
-    // Si aún no tienes sesión con rol owner/admin, previsualizamos sin subir ni escribir en BD
     if (!isOwner) {
       const previewUrls = [
         ...manualImageUrls,
@@ -421,13 +587,19 @@ export default function HostDashboardPage() {
 
       const mockItem = {
         ...payload,
-        id: `preview_${Date.now()}`,
-        status: 'pending',
+        id: editingPropertyId || `preview_${Date.now()}`,
+        status: editingPropertyId ? editingStatus : 'pending',
         created_at: new Date().toISOString(),
       }
-      setMyProperties((prev) => [mockItem, ...prev])
+      setMyProperties((prev) =>
+        editingPropertyId
+          ? prev.map((item) =>
+              (item?.id ?? item?.property_id) === editingPropertyId ? mockItem : item
+            )
+          : [mockItem, ...prev]
+      )
       setSuccessMsg(
-        'Vista previa generada con el esquema de POST /properties/ (estado inicial: "pending"). Al iniciar sesión con la cuenta owner/admin, se subirán los archivos al bucket "properties" y se enviará a FastAPI.'
+        'Vista previa generada con el esquema de propiedades. Al iniciar sesión con la cuenta owner/admin, se subirán los archivos al bucket "properties" y se enviará a FastAPI.'
       )
       return
     }
@@ -436,30 +608,51 @@ export default function HostDashboardPage() {
     setSubmitting(true)
 
     try {
-      const uploadedUrls = await uploadImagesToPropertiesBucket(currentUserId)
+      const filesToUpload = selectedFiles.map((item) => item.file)
+      const uploadedUrls = await uploadImagesToPropertiesBucket(filesToUpload, currentUserId)
       setUploadingImages(false)
 
       const finalImageUrls = [...manualImageUrls, ...uploadedUrls]
       const payload = buildPropertyPayload(finalImageUrls)
       setPreviewPayload(payload)
 
-      const created = await createProperty(payload)
-      setSuccessMsg(
-        '¡Propiedad registrada exitosamente! Nace en estado "pending" y calcula su score inicial automáticamente.'
-      )
-      setMyProperties((prev) => [created || { ...payload, status: 'pending' }, ...prev])
-      setSelectedFiles([])
-      setManualImageUrls([])
-      setActiveSection('list')
+      if (editingPropertyId) {
+        const updated = await updateProperty(editingPropertyId, payload)
+        setMyProperties((prev) =>
+          prev.map((item) =>
+            (item?.id ?? item?.property_id) === editingPropertyId
+              ? { ...item, ...(updated || payload), id: item?.id ?? editingPropertyId }
+              : item
+          )
+        )
+        setSuccessMsg('¡Propiedad actualizada exitosamente!')
+        resetFormToCreateMode()
+        setActiveSection('list')
+      } else {
+        const created = await createProperty(payload)
+        setSuccessMsg(
+          '¡Propiedad registrada exitosamente! Nace en estado "pending" y calcula su score inicial automáticamente.'
+        )
+        setMyProperties((prev) => [created || { ...payload, status: 'pending' }, ...prev])
+        resetFormToCreateMode()
+        setActiveSection('list')
+      }
     } catch (err: any) {
-      const detail = err?.response?.data?.detail
-      const message =
-        typeof detail === 'string'
-          ? detail
-          : Array.isArray(detail)
-          ? detail.map((d: any) => `${d.loc?.join('.')}: ${d.msg}`).join(', ')
-          : err?.message || 'No se pudo completar el registro de la propiedad.'
-      setErrorMsg(message)
+      const statusCode = err?.response?.status
+      if (editingPropertyId && (statusCode === 404 || statusCode === 405)) {
+        setErrorMsg(
+          'El backend aún no expone PATCH /properties/{id} en Render. Pídele a tu programador que implemente la ruta de edición.'
+        )
+      } else {
+        const detail = err?.response?.data?.detail
+        const message =
+          typeof detail === 'string'
+            ? detail
+            : Array.isArray(detail)
+            ? detail.map((d: any) => `${d.loc?.join('.')}: ${d.msg}`).join(', ')
+            : err?.message || 'No se pudo completar la operación de la propiedad.'
+        setErrorMsg(message)
+      }
     } finally {
       setUploadingImages(false)
       setSubmitting(false)
@@ -476,6 +669,7 @@ export default function HostDashboardPage() {
   }
 
   const totalPhotosCount = selectedFiles.length + manualImageUrls.length
+  const isEditing = editingPropertyId !== null
 
   return (
     <div className="min-h-screen bg-neutral-950 text-white py-8 px-4">
@@ -510,7 +704,10 @@ export default function HostDashboardPage() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setActiveSection('create')}
+              onClick={() => {
+                if (isEditing) resetFormToCreateMode()
+                setActiveSection('create')
+              }}
               className={`px-4 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
                 activeSection === 'create'
                   ? 'bg-rose-600 text-white'
@@ -569,21 +766,37 @@ export default function HostDashboardPage() {
 
         {activeSection === 'create' ? (
           <form onSubmit={handleSubmit} className="space-y-6">
-            <div className="flex items-center justify-between bg-neutral-900 border border-neutral-800 rounded-2xl p-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-neutral-900 border border-neutral-800 rounded-2xl p-4">
               <div>
-                <h2 className="text-sm font-bold text-white">Registrar Nuevo Alojamiento</h2>
+                <h2 className="text-sm font-bold text-white">
+                  {isEditing ? `Editando Alojamiento #${editingPropertyId}` : 'Registrar Nuevo Alojamiento'}
+                </h2>
                 <p className="text-xs text-neutral-400">
-                  Nace en estado <span className="text-amber-400 font-semibold">pending</span> · Sube de 1 a 10 fotos al bucket <code>properties</code> (5+ fotos suman +10 pts).
+                  {isEditing
+                    ? 'Modifica los datos, comodidades o fotografías del alojamiento y guarda los cambios.'
+                    : 'Nace en estado pending · Sube de 1 a 10 fotos al bucket properties (5+ fotos suman +10 pts).'}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={fillDemoData}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-medium text-neutral-200 cursor-pointer"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-rose-400" />
-                Llenar datos de prueba
-              </button>
+              <div className="flex items-center gap-2">
+                {isEditing && (
+                  <button
+                    type="button"
+                    onClick={resetFormToCreateMode}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-medium text-neutral-200 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    Cancelar edición
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={fillDemoData}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-medium text-neutral-200 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-rose-400" />
+                  Llenar datos de prueba
+                </button>
+              </div>
             </div>
 
             {/* 1. Información General */}
@@ -805,7 +1018,10 @@ export default function HostDashboardPage() {
                     max={50}
                     value={capacities.max_guests}
                     onChange={(e) =>
-                      setCapacities({ ...capacities, max_guests: Math.max(1, Number(e.target.value)) })
+                      setCapacities({
+                        ...capacities,
+                        max_guests: Math.max(1, Number(e.target.value)),
+                      })
                     }
                     className="w-full bg-transparent text-sm font-bold text-white outline-none"
                   />
@@ -842,7 +1058,10 @@ export default function HostDashboardPage() {
                     max={50}
                     value={capacities.beds_count}
                     onChange={(e) =>
-                      setCapacities({ ...capacities, beds_count: Math.max(1, Number(e.target.value)) })
+                      setCapacities({
+                        ...capacities,
+                        beds_count: Math.max(1, Number(e.target.value)),
+                      })
                     }
                     className="w-full bg-transparent text-sm font-bold text-white outline-none"
                   />
@@ -859,7 +1078,10 @@ export default function HostDashboardPage() {
                     max={30}
                     value={capacities.baths_count}
                     onChange={(e) =>
-                      setCapacities({ ...capacities, baths_count: Math.max(1, Number(e.target.value)) })
+                      setCapacities({
+                        ...capacities,
+                        baths_count: Math.max(1, Number(e.target.value)),
+                      })
                     }
                     className="w-full bg-transparent text-sm font-bold text-white outline-none"
                   />
@@ -958,7 +1180,8 @@ export default function HostDashboardPage() {
                   Selecciona entre 1 y 10 fotografías (JPG, PNG o WEBP)
                 </div>
                 <div className="text-[11px] text-neutral-500">
-                  Se subirán directamente a Supabase Storage (bucket <code>properties</code>) antes de enviar a FastAPI
+                  Se comprimen y suben directamente a Supabase Storage (bucket{' '}
+                  <code>properties</code>) antes de enviar a FastAPI
                 </div>
                 <input
                   id="fotos_posada"
@@ -995,7 +1218,11 @@ export default function HostDashboardPage() {
                       key={`file_${idx}`}
                       className="relative group rounded-xl overflow-hidden border border-neutral-800 h-28 bg-neutral-950"
                     >
-                      <img src={item.previewUrl} alt={item.file.name} className="w-full h-full object-cover" />
+                      <img
+                        src={item.previewUrl}
+                        alt={item.file.name}
+                        className="w-full h-full object-cover"
+                      />
                       <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/75 text-[10px] text-emerald-300">
                         Archivo #{idx + 1}
                       </span>
@@ -1040,14 +1267,22 @@ export default function HostDashboardPage() {
                   <Loader2 className="w-4 h-4 animate-spin" />
                   <span>
                     {uploadingImages
-                      ? 'Subiendo fotografías a Supabase Storage...'
+                      ? 'Comprimiendo y subiendo fotografías a Supabase Storage...'
+                      : isEditing
+                      ? 'Guardando cambios en FastAPI...'
                       : 'Registrando propiedad en FastAPI...'}
                   </span>
                 </>
               ) : isOwner ? (
-                <span>Subir Fotos y Publicar Alojamiento (POST /properties/)</span>
+                <span>
+                  {isEditing
+                    ? 'Guardar Cambios del Alojamiento'
+                    : 'Subir Fotos y Publicar Alojamiento (POST /properties/)'}
+                </span>
               ) : (
-                <span>Probar y Previsualizar Alojamiento</span>
+                <span>
+                  {isEditing ? 'Previsualizar Cambios' : 'Probar y Previsualizar Alojamiento'}
+                </span>
               )}
             </button>
 
@@ -1064,44 +1299,34 @@ export default function HostDashboardPage() {
             )}
           </form>
         ) : (
-          /* Listado de propiedades del anfitrión (GET /properties/me) */
+          /* Listado modular de propiedades del anfitrión (GET /properties/me) */
           <div className="space-y-4">
             {myProperties.length === 0 ? (
               <div className="p-10 text-center bg-neutral-900 border border-neutral-800 rounded-2xl space-y-2">
                 <Building2 className="w-8 h-8 text-neutral-500 mx-auto" />
-                <p className="text-sm font-semibold text-white">Aún no tienes alojamientos registrados</p>
+                <p className="text-sm font-semibold text-white">
+                  Aún no tienes alojamientos registrados
+                </p>
                 <p className="text-xs text-neutral-400">
                   Crea tu primer alojamiento desde la pestaña "+ Nuevo Alojamiento".
                 </p>
               </div>
             ) : (
-              myProperties.map((item: any, idx: number) => (
-                <div
-                  key={item?.id || idx}
-                  className="p-4 bg-neutral-900 border border-neutral-800 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                >
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-sm font-bold text-white">
-                        {item?.name || item?.title || 'Alojamiento'}
-                      </h3>
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                        <Clock className="w-3 h-3" />
-                        {item?.status || 'pending'}
-                      </span>
-                    </div>
-                    <p className="text-xs text-neutral-400">
-                      {item?.formatted_address || item?.location?.full_address || item?.state || 'Venezuela'}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-sm font-bold text-white">
-                      ${item?.pricing?.price_per_night ?? item?.price_per_night ?? 0}
-                    </span>
-                    <span className="text-xs text-neutral-400"> / noche</span>
-                  </div>
-                </div>
-              ))
+              myProperties.map((item: any, idx: number) => {
+                const propId = item?.id ?? item?.property_id ?? idx
+                const isBusy = busyPropertyId === (item?.id ?? item?.property_id)
+
+                return (
+                  <PropertyCard
+                    key={propId}
+                    property={item}
+                    isBusy={isBusy}
+                    onEdit={handleStartEditProperty}
+                    onTogglePause={handleTogglePauseProperty}
+                    onDelete={handleDeleteProperty}
+                  />
+                )
+              })
             )}
           </div>
         )}

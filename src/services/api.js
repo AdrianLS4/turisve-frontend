@@ -263,6 +263,30 @@ export const getMyProperties = async () => {
   }
 }
 
+// 16. Actualizar una propiedad existente (PATCH /properties/{id})
+// Nota: se habilitará completamente en el backend cuando se exponga PATCH/PUT /properties/{id}
+export const updateProperty = async (propertyId, propertyData) => {
+  try {
+    const response = await api.patch(`/properties/${propertyId}`, propertyData)
+    return response.data
+  } catch (error) {
+    console.error(`Error al actualizar propiedad ${propertyId}:`, error?.response?.data || error.message)
+    throw error
+  }
+}
+
+// 17. Eliminar o archivar una propiedad (DELETE /properties/{id})
+// Nota: se habilitará completamente en el backend cuando se exponga DELETE /properties/{id}
+export const deleteProperty = async (propertyId) => {
+  try {
+    const response = await api.delete(`/properties/${propertyId}`)
+    return response.data
+  } catch (error) {
+    console.error(`Error al eliminar propiedad ${propertyId}:`, error?.response?.data || error.message)
+    throw error
+  }
+}
+
 // ==========================================
 // DISCOVERY FEED Y MÉTRICAS
 // ==========================================
