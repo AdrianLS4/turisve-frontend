@@ -1,8 +1,8 @@
 'use client'
 
 import React, { useState } from 'react'
-import { supabase } from '@/lib/supabase'
-import { getMyProfile } from '@/services/api'
+import { supabase } from '@/shared/lib/supabase'
+import { getMyProfile } from '@/shared/services/api'
 import { Mail, Lock, User, Phone, ArrowRight, Loader2, AlertCircle } from 'lucide-react'
 
 interface WelcomeAuthProps {

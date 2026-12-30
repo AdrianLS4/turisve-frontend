@@ -2,8 +2,13 @@
 
 import React, { useEffect, useState, Suspense } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
-import { supabase } from '@/lib/supabase'
-import { validateInvitationToken, completeOwnerRegistration } from '@/services/api'
+import { supabase } from '@/shared/lib/supabase'
+import { uploadBusinessDocument } from '@/shared/lib/storage'
+import {
+  validateInvitationToken,
+  completeBusinessRegistration,
+  extractApiErrorMessage,
+} from '@/shared/services/api'
 import {
   Building2,
   FileText,
@@ -12,7 +17,7 @@ import {
   CheckCircle2,
   AlertCircle,
   Loader2,
-  Link as LinkIcon,
+  UploadCloud,
   ArrowLeft,
 } from 'lucide-react'
 
@@ -31,7 +36,8 @@ function OnboardingEmpresaForm() {
   const [documentType, setDocumentType] = useState<'J' | 'V' | 'E' | 'G'>('J')
   const [documentNumber, setDocumentNumber] = useState('')
   const [whatsappOfficial, setWhatsappOfficial] = useState('')
-  const [documentFileUrl, setDocumentFileUrl] = useState('')
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [uploadStepText, setUploadStepText] = useState<string | null>(null)
 
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -67,30 +73,49 @@ function OnboardingEmpresaForm() {
     setValidatingToken(true)
     setErrorMsg(null)
 
-    // MOCK DE PRUEBA PARA FRONTEND: Si usas este token, pasa la validación localmente
-    if (cleanToken === 'TEST-HOST-2026') {
-      setTimeout(() => {
-        setTokenValidated(true)
-        setInvitedEmail('desarrollo.frontend@turisve.com')
-        setValidatingToken(false)
-      }, 500)
-      return
-    }
-
     try {
       const res = await validateInvitationToken(cleanToken)
-      setTokenValidated(true)
-      setInvitedEmail(res?.email || null)
+      if (res?.valid === false) {
+        setTokenValidated(false)
+        setInvitedEmail(null)
+        setErrorMsg(res?.message || 'El código de invitación no es válido o ya expiró.')
+      } else {
+        setTokenValidated(true)
+        setInvitedEmail(res?.email || null)
+      }
     } catch (err: any) {
       setTokenValidated(false)
       setInvitedEmail(null)
       setErrorMsg(
-        err?.response?.data?.detail ||
-          'El código de invitación no es válido o ya expiró.'
+        extractApiErrorMessage(err, 'El código de invitación no es válido o ya expiró.')
       )
     } finally {
       setValidatingToken(false)
     }
+  }
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setErrorMsg(null)
+    const file = e.target.files?.[0] || null
+    if (!file) {
+      setSelectedFile(null)
+      return
+    }
+
+    const ext = file.name.split('.').pop()?.toLowerCase() || ''
+    if (!['pdf', 'jpg', 'jpeg', 'png', 'webp'].includes(ext)) {
+      setErrorMsg('Solo se permiten comprobantes en formato PDF, JPEG, PNG o WebP.')
+      setSelectedFile(null)
+      return
+    }
+
+    if (file.size > 5 * 1024 * 1024) {
+      setErrorMsg('El comprobante supera el límite máximo de 5 MiB.')
+      setSelectedFile(null)
+      return
+    }
+
+    setSelectedFile(file)
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -103,30 +128,27 @@ function OnboardingEmpresaForm() {
       return
     }
 
-    setSubmitting(true)
-
-    // Si estás usando el token de prueba mock, simulamos el éxito del envío localmente
-    if (invitationToken.trim() === 'TEST-HOST-2026') {
-      setTimeout(() => {
-        setSuccessMsg(
-          '¡Felicidades! Tu cuenta ha sido ascendida a Posadero / Anfitrión verificable (Modo Mock Front).'
-        )
-        setSubmitting(false)
-        setTimeout(() => {
-          router.push('/')
-        }, 2000)
-      }, 1000)
+    if (!selectedFile) {
+      setErrorMsg('Debes adjuntar el comprobante fiscal (RIF o documento de identidad).')
       return
     }
 
+    setSubmitting(true)
+
     try {
-      await completeOwnerRegistration({
+      // Paso 1 (Sección 5.5): Subir comprobante al bucket PRIVADO `business-documents`
+      setUploadStepText('Subiendo comprobante fiscal de forma privada...')
+      const authenticatedDocumentUrl = await uploadBusinessDocument(selectedFile)
+
+      // Paso 2: Registrar empresa en POST /profiles/me/completar-business
+      setUploadStepText('Validando datos fiscales y activando cuenta anfitrión...')
+      await completeBusinessRegistration({
         invitation_token: invitationToken.trim(),
         business_name: businessName.trim(),
         document_type: documentType,
         document_number: documentNumber.trim(),
         whatsapp_official: whatsappOfficial.trim(),
-        document_file_url: documentFileUrl.trim() || 'https://turisve.com/docs/rif-pendiente.pdf',
+        document_file_url: authenticatedDocumentUrl,
       })
 
       setSuccessMsg(
@@ -137,20 +159,15 @@ function OnboardingEmpresaForm() {
         router.push('/')
       }, 2000)
     } catch (err: any) {
-      console.error('Error al completar onboarding:', err)
-
-      // Procesamiento seguro del error para evitar objetos directos en React
-      const serverDetail = err?.response?.data?.detail
-      let errorMessage = 'No se pudo completar el registro comercial. Verifica los datos.'
-
-      if (typeof serverDetail === 'string') {
-        errorMessage = serverDetail
-      } else if (Array.isArray(serverDetail)) {
-        errorMessage = serverDetail.map((item: any) => `${item.loc?.join('.')}: ${item.msg}`).join(', ')
-      }
-
-      setErrorMsg(errorMessage)
+      console.error('Error al completar onboarding B2B:', err)
+      setErrorMsg(
+        extractApiErrorMessage(
+          err,
+          'No se pudo completar el registro comercial. Verifica los datos.'
+        )
+      )
     } finally {
+      setUploadStepText(null)
       setSubmitting(false)
     }
   }
@@ -175,7 +192,7 @@ function OnboardingEmpresaForm() {
             Registro Comercial de Posada / Empresa
           </h1>
           <p className="text-sm text-neutral-400 mt-1">
-            Completa los datos legales de tu alojamiento para activar tu panel de anfitrión en TurisVe.
+            Completa los datos legales de tu alojamiento para activar tu panel de anfitrión en TurisVE.
           </p>
         </div>
 
@@ -222,7 +239,7 @@ function OnboardingEmpresaForm() {
           {!urlToken && (
             <div className="p-4 rounded-xl bg-neutral-950 border border-neutral-800">
               <label className="block text-xs font-medium text-neutral-300 mb-1.5">
-                Código de invitación (Token) <span className="text-neutral-500 font-normal">(Usa: TEST-HOST-2026 para probar)</span>
+                Código de invitación (Token B2B)
               </label>
               <div className="flex gap-2">
                 <div className="relative flex-1">
@@ -262,7 +279,7 @@ function OnboardingEmpresaForm() {
                 required
                 value={businessName}
                 onChange={(e) => setBusinessName(e.target.value)}
-                placeholder="Ej. Posada Náutica Los Canales"
+                placeholder="Ej. Posada Náutica Los Canales C.A."
                 className="w-full bg-neutral-950 border border-neutral-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder:text-neutral-600 focus:outline-none focus:border-rose-500"
               />
             </div>
@@ -296,7 +313,7 @@ function OnboardingEmpresaForm() {
                   required
                   value={documentNumber}
                   onChange={(e) => setDocumentNumber(e.target.value)}
-                  placeholder="Ej. 123456789"
+                  placeholder="Ej. 501122334"
                   className="w-full bg-neutral-950 border border-neutral-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder:text-neutral-600 focus:outline-none focus:border-rose-500"
                 />
               </div>
@@ -320,21 +337,33 @@ function OnboardingEmpresaForm() {
             </div>
           </div>
 
+          {/* Subida directa al bucket PRIVADO business-documents */}
           <div>
             <label className="block text-xs font-medium text-neutral-300 mb-1.5">
-              Enlace al documento RIF (PDF o imagen)
+              Comprobante Fiscal / RIF (PDF o imagen, máx. 5 MiB)
             </label>
-            <div className="relative">
-              <LinkIcon className="w-4 h-4 text-neutral-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <label className="flex flex-col items-center justify-center gap-2 w-full p-5 rounded-xl border border-dashed border-neutral-700 bg-neutral-950 hover:border-rose-500/70 transition-colors cursor-pointer text-center">
+              <UploadCloud className="w-6 h-6 text-rose-400" />
+              {selectedFile ? (
+                <div className="text-xs">
+                  <p className="font-semibold text-emerald-400">{selectedFile.name}</p>
+                  <p className="text-neutral-500 mt-0.5">
+                    {(selectedFile.size / 1024 / 1024).toFixed(2)} MiB — Almacenamiento privado
+                  </p>
+                </div>
+              ) : (
+                <div className="text-xs text-neutral-400">
+                  <span className="font-semibold text-white">Haz clic para seleccionar</span>{' '}
+                  tu RIF o documento (PDF, JPG, PNG, WebP)
+                </div>
+              )}
               <input
-                type="url"
-                required
-                value={documentFileUrl}
-                onChange={(e) => setDocumentFileUrl(e.target.value)}
-                placeholder="https://.../rif.pdf"
-                className="w-full bg-neutral-950 border border-neutral-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder:text-neutral-600 focus:outline-none focus:border-rose-500"
+                type="file"
+                accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+                onChange={handleFileChange}
+                className="hidden"
               />
-            </div>
+            </label>
           </div>
 
           <button
@@ -345,7 +374,7 @@ function OnboardingEmpresaForm() {
             {submitting ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Registrando empresa...</span>
+                <span>{uploadStepText || 'Registrando empresa...'}</span>
               </>
             ) : (
               <span>Completar registro de anfitrión</span>
